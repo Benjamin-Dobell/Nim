@@ -1245,6 +1245,13 @@ proc genLiteral(p: BProc; n: PNode; result: var Builder)
 proc genOtherArg(p: BProc; ri: PNode; i: int; typ: PType; result: var Builder; argBuilder: var CallBuilder)
 proc raiseExit(p: BProc)
 
+proc errorFlagIsSet(p: BProc): Snippet =
+  ## With goto exceptions: whether the current thread is propagating an exception.
+  cCall(cgsymValue(p.module, "nimErrorFlagIsSet"))
+
+proc addSetErrorFlag(p: BProc; builder: var Builder; value: Snippet) =
+  builder.addCallStmt(cgsymValue(p.module, "nimSetErrorFlag"), value)
+
 proc initLocExpr(p: BProc; e: PNode, flags: TLocFlags = {}): TLoc =
   result = initLoc(locNone, e, OnUnknown, flags)
   expr(p, e, result)
@@ -1793,10 +1800,6 @@ proc genProcBody(p: BProc; procBody: PNode) =
   genStmts(p, procBody) # modifies p.locals, p.init, etc.
   if {nimErrorFlagAccessed, nimErrorFlagDeclared, nimErrorFlagDisabled} * p.flags == {nimErrorFlagAccessed}:
     p.flags.incl nimErrorFlagDeclared
-    p.blocks[0].sections[cpsLocals].addVar(kind = Local,
-      name = "nimErr_", typ = ptrType(NimBool))
-    p.blocks[0].sections[cpsInit].addAssignmentWithValue("nimErr_"):
-      p.blocks[0].sections[cpsInit].addCall(cgsymValue(p.module, "nimErrorFlag"))
 
 proc resultDestructorCpp(p: BProc; prc: PSym; res: PSym; procBody: PNode): PNode =
   ## bug #25919: with C++ exceptions a result returned by value is lost when
@@ -1985,8 +1988,8 @@ proc genProcLvl3*(m: BModule, prc: PSym) =
   if hideErrorFlag:
     p.blocks[0].sections[cpsLocals].addVar(kind = Local,
       name = "oldNimErrProc_", typ = NimBool)
-    p.blocks[0].sections[cpsInit].addAssignment("oldNimErrProc_", cDeref("nimErr_"))
-    p.blocks[0].sections[cpsInit].addAssignment(cDeref("nimErr_"), NimFalse)
+    p.blocks[0].sections[cpsInit].addAssignment("oldNimErrProc_", errorFlagIsSet(p))
+    addSetErrorFlag(p, p.blocks[0].sections[cpsInit], NimFalse)
   if resultCleanup != nil:
     let body = move(p.s(cpsStmts).buf)
     p.s(cpsStmts).addLineEndIndent("try {")
@@ -2042,7 +2045,7 @@ proc genProcLvl3*(m: BModule, prc: PSym) =
           generatedProc.add(extract(p.s(cpsStmts)))
         if hideErrorFlag:
           generatedProc.addSingleIfStmt("oldNimErrProc_"):
-            generatedProc.addAssignment(cDeref("nimErr_"), NimTrue)
+            addSetErrorFlag(p, generatedProc, NimTrue)
         if optStackTrace in prc.options: generatedProc.add(deinitFrame(p))
         generatedProc.add(returnStmt)
   if m.config.cmd == cmdNifC:

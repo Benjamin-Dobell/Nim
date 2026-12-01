@@ -831,7 +831,7 @@ proc raiseExit(p: BProc) =
   assert p.config.exc == excGoto
   if nimErrorFlagDisabled notin p.flags:
     p.flags.incl nimErrorFlagAccessed
-    p.s(cpsStmts).addSingleIfStmt(cUnlikely(cDeref("nimErr_"))):
+    p.s(cpsStmts).addSingleIfStmt(cUnlikely(errorFlagIsSet(p))):
       if p.nestedTryStmts.len == 0:
         p.flags.incl beforeRetNeeded
         # easy case, simply goto 'ret':
@@ -1462,7 +1462,7 @@ proc genTryGoto(p: BProc; t: PNode; d: var TLoc) =
     startBlockWith(p):
       isIf = true
       ifStmt = initIfStmt(p.s(cpsStmts))
-      initElifBranch(p.s(cpsStmts), ifStmt, cUnlikely(cDeref("nimErr_")))
+      initElifBranch(p.s(cpsStmts), ifStmt, cUnlikely(errorFlagIsSet(p)))
   else:
     startBlockWith(p):
       scope = initScope(p.s(cpsStmts))
@@ -1492,7 +1492,7 @@ proc genTryGoto(p: BProc; t: PNode; d: var TLoc) =
           isScope = true
           innerScope = initScope(p.s(cpsStmts))
       # we handled the exception, remember this:
-      p.s(cpsStmts).addAssignment(cDeref("nimErr_"), NimFalse)
+      addSetErrorFlag(p, p.s(cpsStmts), NimFalse)
       expr(p, exceptBranch.firstSon, d)
     else:
       if not innerIsIf:
@@ -1527,7 +1527,7 @@ proc genTryGoto(p: BProc; t: PNode; d: var TLoc) =
       startBlockWith(p):
         initElifBranch(p.s(cpsStmts), innerIfStmt, orExpr)
       # we handled the exception, remember this:
-      p.s(cpsStmts).addAssignment(cDeref("nimErr_"), NimFalse)
+      addSetErrorFlag(p, p.s(cpsStmts), NimFalse)
       expr(p, exceptBranch.lastSon, d)
 
     p.s(cpsStmts).addCallStmt(cgsymValue(p.module, "popCurrentException"))
@@ -1556,15 +1556,15 @@ proc genTryGoto(p: BProc; t: PNode; d: var TLoc) =
     if not bodyCanRaise(p, finallyBranch.firstSon) and
         not hasExceptBranch(finallyBranch.firstSon):
       # this is an important optimization; most destroy blocks are detected not to raise an
-      # exception and so we help the C optimizer by not mutating nimErr_ pointlessly.
-      # An 'except' branch tests nimErr_ even when its 'try' body cannot raise, so it
+      # exception and so we help the C optimizer by not mutating the error flag pointlessly.
+      # An 'except' branch tests the error flag even when its 'try' body cannot raise, so it
       # would catch the exception that passes through this 'finally':
       genStmts(p, finallyBranch.firstSon)
     else:
       # pretend we did handle the error for the safe execution of the 'finally' section:
       p.procSec(cpsLocals).addVar(kind = Local, name = "oldNimErrFin" & $lab & "_", typ = NimBool)
-      p.s(cpsStmts).addAssignment("oldNimErrFin" & $lab & "_", cDeref("nimErr_"))
-      p.s(cpsStmts).addAssignment(cDeref("nimErr_"), NimFalse)
+      p.s(cpsStmts).addAssignment("oldNimErrFin" & $lab & "_", errorFlagIsSet(p))
+      addSetErrorFlag(p, p.s(cpsStmts), NimFalse)
       genStmts(p, finallyBranch.firstSon)
       # this is correct for all these cases:
       # 1. finally is run during ordinary control flow
@@ -1572,7 +1572,7 @@ proc genTryGoto(p: BProc; t: PNode; d: var TLoc) =
       #    error back to nil.
       # 3. finally is run for exception handling code without any 'except'
       #    handler present or only handlers that did not match.
-      p.s(cpsStmts).addAssignment(cDeref("nimErr_"), "oldNimErrFin" & $lab & "_")
+      addSetErrorFlag(p, p.s(cpsStmts), "oldNimErrFin" & $lab & "_")
     endSimpleBlock(p, finallyScope)
   raiseExit(p)
   if hasExcept: dec p.withinTryWithExcept
